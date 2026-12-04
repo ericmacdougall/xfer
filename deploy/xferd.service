@@ -1,0 +1,65 @@
+# Hardened unit for the default (unprivileged) mode. Install as /etc/systemd/system/xferd.service.
+# Create the service user with deploy/xfer.sysusers (systemd-sysusers) and grant it only the folders it needs.
+[Unit]
+Description=xfer unattended file transfer daemon
+Documentation=https://example.invalid/xfer/DESIGN.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=notify
+User=xfer
+Group=xfer
+ExecStart=/usr/local/bin/xferd run --config /etc/xfer/xferd.json
+# A crash loop is bounded by StartLimit*, and the daemon itself quarantines a transfer that repeatedly crashes it.
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=30s
+
+# Credentials never touch argv or the environment: systemd hands the file to the service in $CREDENTIALS_DIRECTORY.
+LoadCredential=backend_token:/etc/xfer/backend.token
+StateDirectory=xfer
+StateDirectoryMode=0700
+RuntimeDirectory=xfer
+RuntimeDirectoryMode=0700
+UMask=0077
+
+# Filesystem: read-only system, private /tmp, and ONLY the watch/download roots are writable.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/srv/xfer
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+
+# Privileges: none.
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# Resource ceilings (defence in depth on top of the daemon's own limits).
+MemoryMax=1G
+TasksMax=2048
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

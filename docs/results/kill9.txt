@@ -1,0 +1,4 @@
+    e2e_test.go:73: kills=3, bytes sent by final process=31457280 of 62914560
+--- PASS: TestKill9UploadResumesAndChecksumMatches (5.94s)
+--- PASS: TestKill9DownloadResumesAndChecksumMatches (5.69s)
+ok  	xfer/test	12.815s

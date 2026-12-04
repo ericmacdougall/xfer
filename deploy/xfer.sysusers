@@ -1,0 +1,2 @@
+# systemd-sysusers: dedicated, login-less service user
+u xfer - "xfer transfer daemon" /var/lib/xfer /usr/sbin/nologin
