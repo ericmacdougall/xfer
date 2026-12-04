@@ -5,7 +5,7 @@ xfer is a reference implementation of an unattended file-transfer agent, written
 - **`xferd`**: the transfer daemon.
 - **A local control plane**: a REST API, the `xfer` CLI and an MCP stdio bridge for AI agents.
 
-Eric MacDougall built this independent project to explore resumable multipart transfers.
+Eric MacDougall built xfer to explore how a transfer client can recover from interrupted uploads and expose the same controls to people and software agents.
 
 It has not been deployed in production. See [Known open items](#known-open-items).
 
