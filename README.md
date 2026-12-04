@@ -5,7 +5,7 @@ xfer is a reference implementation of an unattended file-transfer agent, written
 - **`xferd`**: the transfer daemon.
 - **A local control plane**: a REST API, the `xfer` CLI and an MCP stdio bridge for AI agents.
 
-Eric MacDougall built it as interview preparation, working from MASV's public API documentation and generic S3-style multipart upload semantics.
+Eric MacDougall built it to explore how a resilient, agent-friendly transfer client could work, working from MASV's public API documentation and generic S3-style multipart upload semantics.
 
 > **Not MASV software.** This project is independent. It is not affiliated with, endorsed by or derived from MASV's code. It uses no MASV source, binaries or non-public material. The `masvcloud` backend is a documented stub that shows how the publicly documented MASV upload lifecycle would map onto xfer's backend interface. It does not talk to MASV.
 
