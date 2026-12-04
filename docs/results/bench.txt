@@ -1,0 +1,7 @@
+    bench_test.go:135: BENCH 4 GiB sparse file, 16 MiB chunks, 16 workers, localhost, 5 trials (MB/s, median / best):
+    bench_test.go:137: BENCH raw PUT, no checksums              :   14994 /   15637
+    bench_test.go:138: BENCH raw PUT, sha256 both sides         :    4381 /    4420
+    bench_test.go:139: BENCH xfer engine (journal+verify+hash)  :    4315 /    4512
+    bench_test.go:140: BENCH engine vs raw-no-checksum: 29%   engine vs raw-with-sha256: 98%
+--- PASS: TestBenchmarkVsRaw (11.84s)
+ok  	xfer/test	12.018s

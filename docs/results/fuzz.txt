@@ -1,0 +1,10 @@
+FuzzRequests: fuzz: elapsed: 16s, execs: 845761 (0/sec), new interesting: 70 (total: 531)
+FuzzRequests: ok  	xfer/internal/api	16.050s
+FuzzReplay: fuzz: elapsed: 16s, execs: 62693 (0/sec), new interesting: 7 (total: 30)
+FuzzReplay: ok  	xfer/internal/journal	16.048s
+FuzzGuard: fuzz: elapsed: 15s, execs: 1683050 (0/sec), new interesting: 5 (total: 116)
+FuzzGuard: ok  	xfer/internal/policy	15.144s
+FuzzAuthenticate: fuzz: elapsed: 15s, execs: 241128 (0/sec), new interesting: 1 (total: 4)
+FuzzAuthenticate: ok  	xfer/internal/auth	15.043s
+FuzzParse: fuzz: elapsed: 16s, execs: 159730 (0/sec), new interesting: 20 (total: 258)
+FuzzParse: ok  	xfer/internal/config	16.038s

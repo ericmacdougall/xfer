@@ -1,0 +1,9 @@
+{
+  "allow_privileged": false,
+  "max_workers": 32,
+  "max_memory_bytes": 536870912,
+  "allowed_roots": ["/srv/xfer"],
+  "allow_source_delete": false,
+  "allowed_backend_hosts": ["storage.internal.example:8443"],
+  "require_mtls_for_tcp": true
+}

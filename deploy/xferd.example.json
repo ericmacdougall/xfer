@@ -1,0 +1,17 @@
+{
+  "mode": "unprivileged",
+  "state_dir": "/var/lib/xfer",
+  "listen": "unix:///run/xfer/xferd.sock",
+  "socket_mode": "0600",
+  "allowed_roots": ["/srv/xfer"],
+  "backend": { "type": "http", "url": "https://storage.internal.example:8443", "token_credential": "backend_token" },
+  "workers": 16,
+  "max_active": 8,
+  "memory_budget_mb": 256,
+  "chunk_size_mb": 8,
+  "policy_file": "/etc/xfer/policy.json",
+  "allow_source_delete": false,
+  "allow_remote_delete": false,
+  "default_expiry_hours": 168,
+  "max_expiry_hours": 720
+}

@@ -1,0 +1,12 @@
+ok  	xfer/internal/api	1.173s	coverage: 65.3% of statements
+ok  	xfer/internal/audit	1.044s	coverage: 74.6% of statements
+ok  	xfer/internal/auth	1.019s	coverage: 80.8% of statements
+ok  	xfer/internal/backend/httpbackend	1.053s	coverage: 89.9% of statements
+ok  	xfer/internal/config	1.013s	coverage: 88.9% of statements
+ok  	xfer/internal/daemon	1.017s	coverage: 39.8% of statements
+ok  	xfer/internal/engine	9.492s	coverage: 81.3% of statements
+ok  	xfer/internal/journal	1.042s	coverage: 72.0% of statements
+ok  	xfer/internal/limiter	2.664s	coverage: 96.2% of statements
+ok  	xfer/internal/policy	1.014s	coverage: 80.2% of statements
+ok  	xfer/internal/retry	1.219s	coverage: 85.7% of statements
+ok  	xfer/test	15.763s	coverage: [no statements]

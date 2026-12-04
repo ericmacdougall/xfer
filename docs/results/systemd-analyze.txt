@@ -1,0 +1,6 @@
+== deploy/xferd.service
+
+→ Overall exposure level for x.service: 1.2 OK :-)
+== deploy/xferd-privileged.service.example
+
+→ Overall exposure level for x.service: 2.4 OK :-)

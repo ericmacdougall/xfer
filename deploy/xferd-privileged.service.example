@@ -1,0 +1,57 @@
+# EXAMPLE ONLY: opt-in privileged mode. Read DESIGN.md section 6 before using this.
+#
+# The least-privileged way to read files the service user does not own is a dedicated user that holds exactly one
+# capability, CAP_DAC_READ_SEARCH (bypass read permission checks and directory search; it does NOT allow writing,
+# chown, chmod, or binding low ports). Full root is available (User=root) but is the wrong default.
+#
+# Requirements enforced by the daemon at startup (it refuses to run if any is missing):
+#   - /etc/xfer/xferd.json: "mode":"privileged", "privileged":{"enabled":true,"acknowledge":"<exact phrase from DESIGN.md>"}
+#   - /etc/xfer/policy.json (owned by root, mode 0644 or stricter): "allow_privileged": true and "privileged_roots": [...]
+#   - running as root or holding CAP_DAC_READ_SEARCH
+# Even then, every API call needs a token carrying the "privileged" scope, and every start is written to the audit log.
+[Unit]
+Description=xfer daemon (PRIVILEGED MODE, admin opted in)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=notify
+User=xfer-priv
+Group=xfer
+ExecStart=/usr/local/bin/xferd run --config /etc/xfer/xferd-privileged.json
+Restart=on-failure
+RestartSec=2s
+LoadCredential=backend_token:/etc/xfer/backend.token
+StateDirectory=xfer-priv
+StateDirectoryMode=0700
+RuntimeDirectory=xfer-priv
+RuntimeDirectoryMode=0700
+UMask=0077
+
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=true
+ProtectSystem=strict
+# Reads are allowed anywhere under the privileged roots; writes only to the download root.
+ReadOnlyPaths=/srv/shared
+ReadWritePaths=/srv/xfer-downloads
+InaccessiblePaths=/etc/shadow /etc/ssh /root /home
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryMax=1G
+TasksMax=2048
+
+[Install]
+WantedBy=multi-user.target

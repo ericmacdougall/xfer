@@ -1,0 +1,8 @@
+    heavy_test.go:87: RESULT chunk=8MiB size=8GiB time=3.0s throughput=2841 MB/s daemon_peak_rss=164 MiB parts=1024
+    heavy_test.go:87: RESULT chunk=64MiB size=8GiB time=2.6s throughput=3261 MB/s daemon_peak_rss=23 MiB parts=128
+--- PASS: TestHeavyHugeSparseFiles (6.75s)
+    heavy_test.go:148: RESULT 500 transfers x 6 MiB in 1.6s (317 transfers/s) peak_active=64 daemon_peak_rss=164 MiB
+--- PASS: TestHeavyManyConcurrentTransfers (1.88s)
+    heavy_test.go:193: RESULT sustained 4 x 8 GiB = 32 GiB in 9.9s = 3457 MB/s, RSS samples=19 max=348 MiB
+--- PASS: TestHeavySustained (10.71s)
+ok  	xfer/test	20.331s
