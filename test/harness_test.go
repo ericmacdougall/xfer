@@ -73,7 +73,7 @@ type rigOpts struct {
 }
 
 // workBase returns the scratch root for rigs: XFER_WORK_DIR if set, else
-// <module root>/.work (short enough for unix socket paths). No machine-specific paths.
+// <module root>/.work. Only the socket may need a shorter private directory.
 func workBase() string {
 	if d := os.Getenv("XFER_WORK_DIR"); d != "" {
 		return d
@@ -95,7 +95,21 @@ func newRig(t testing.TB, o rigOpts) *rig {
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	r := &rig{t: t, dir: dir, root: filepath.Join(dir, "files"), state: filepath.Join(dir, "state"), sock: filepath.Join(dir, "run", "xferd.sock")}
 	os.MkdirAll(r.root, 0o700)
-	os.MkdirAll(filepath.Join(dir, "run"), 0o700)
+	// Leave room for a terminating byte on systems with a 104-byte sun_path.
+	if len(r.sock) >= 104 {
+		base := os.TempDir()
+		if len(filepath.Join(base, "xfer-4294967295", "xferd.sock")) >= 104 {
+			base = "/tmp"
+		}
+		short, err := os.MkdirTemp(base, "xfer-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(short) })
+		r.sock = filepath.Join(short, "xferd.sock")
+	} else if err := os.MkdirAll(filepath.Dir(r.sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if !o.noMock {
 		// backend credential
 		btok := filepath.Join(dir, "backend.token")
@@ -274,3 +288,23 @@ func vmHWM(pid int) int64 { // peak resident set in bytes
 }
 
 func fmtInt(i int) string { return strconv.Itoa(i) }
+
+// The socket limit is in bytes. A long scratch path must still work and keep
+// all transfer data on the filesystem the caller selected.
+func TestRigLongScratchPath(t *testing.T) {
+	base := filepath.Join(t.TempDir(), strings.Repeat("folder", 20))
+	t.Setenv("XFER_WORK_DIR", base)
+	r := newRig(t, rigOpts{noMock: true})
+	if filepath.Dir(r.dir) != base {
+		t.Fatal("changed scratch filesystem")
+	}
+	st, err := os.Stat(filepath.Dir(r.sock))
+	if err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("socket needs a private directory: %v %v", st, err)
+	}
+	l, err := net.Listen("unix", r.sock)
+	if err != nil {
+		t.Fatalf("bind failed for %d-byte path: %v", len(r.sock), err)
+	}
+	l.Close()
+}
