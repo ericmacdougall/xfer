@@ -61,7 +61,14 @@ The code uses only the Go standard library; there are no third-party dependencie
 
 ## Build and test
 
-You need Go 1.27.3 or later (see `go.mod`). The race detector needs cgo and a C toolchain.
+Use Go 1.27.3 or later (see [go.mod](go.mod)). The daemon stores progress in its own [Go journal](internal/journal/journal.go). It has no SQLite driver or C library dependency. A single machine can build the command binaries for all six targets. Run the race detector separately on a native host with cgo and a C toolchain.
+
+```sh
+scripts/build-all.sh --check        # disposable cross-build and checksum check
+scripts/build-all.sh                # CLI and daemon binaries in release-out/
+```
+
+The [build script](scripts/build-all.sh) inspects the OS, architecture and cgo setting in all three commands for Linux, macOS and Windows on amd64 and arm64. Only the CLI and daemon go into the distribution. A successful cross-build leaves native behavior, installers and platform signing to separate checks.
 
 ```sh
 go build ./...                      # all packages
@@ -79,7 +86,6 @@ go test -run xxx -fuzz FuzzRequests -fuzztime 30s ./internal/api     # also Fuzz
 XFER_HEAVY=1 XFER_GIB=8 go test -v -run Heavy ./test                 # multi-GB sparse files, 500 concurrent transfers
 XFER_BENCH=1 go test -v -run BenchmarkVsRaw ./test                   # localhost throughput versus raw HTTP PUT
 XFER_RACE_BUILD=1 go test -run Kill9 ./test                          # kill -9 tests against race-instrumented daemons
-scripts/build-all.sh                                                 # linux/darwin/windows x amd64/arm64 into release-out/
 ```
 
 CI (`.github/workflows/ci.yml`) runs `go build`, `go vet`, a gofmt check and `go test -race` on `ubuntu-latest`.
@@ -131,13 +137,30 @@ Everything in this section is implemented in this repository.
 **Resumable chunked transfer**
 
 - Files move in fixed-size parts. Upload parts run in parallel under a global worker semaphore and a memory budget.
-- An upload is created with the transfer ID as its idempotency key. On resume it is reconciled against the backend's part list, so parts that landed but were not journalled are adopted rather than re-sent. The xcloud adapter adopts nothing, so it re-sends them.
+- An upload uses its transfer ID as the creation idempotency key. On restart the engine [checks the receipts](internal/engine/upload.go) before scheduling work. The [journal](internal/journal/journal.go) records each acknowledged part. Missing or mismatched parts return to the queue when the backend supplies a complete digest list.
 - Chunks up to 16 MiB are read once into pooled buffers. Larger chunks are streamed in two passes (hash, then send) with 256 KiB buffers, so memory does not grow with chunk size.
+
+**What if storage accepted two parts just as the connection dropped?**
+
+The [restart test](internal/engine/resume_reconcile_test.go) uses three workers, four parts and a local HTTP server. Storage accepts parts 1 and 2, but their replies never reach the agent. The journal contains only part 3. Part 4 has never arrived. Restart the engine and inspect the PUT counts.
+
+| Evidence at restart | Parts sent again or for the first time |
+|---|---|
+| Receipts for 1 and 2 match hashes of the corresponding source ranges, and 3 still matches the journal | 4 |
+| Storage has different bytes for 1, with exactly the same length | 1 and 4 |
+| Storage has different bytes for the already acknowledged part 3 | 3 and 4 |
+| No comparable digest list is available, as with xcloud | 1, 2 and 4 |
+
+```sh
+go test -count=1 -v ./internal/engine -run '^TestResumeReconcilesConcurrentLostPartReplies$'
+```
+
+Several workers can lose a reply at once. After a restart, the amount of duplicate traffic depends on which receipts can be checked. A live retry can also repeat a PUT before a restart. The test compares the complete downloaded payload to the source. See [failure semantics](docs/FAILURE-SEMANTICS.md) for the assumptions.
 
 **Integrity hashing**
 
 - Each part carries a SHA-256. A download verifies every chunk before it counts, and verifies the whole-object tree hash (SHA-256 over the concatenated part digests) before the file is published.
-- An upload requires the backend's checksum after `complete` to match the locally computed tree hash.
+- The HTTP backend must confirm the object identity, completed state, byte count and locally computed tree hash. A redirect cannot acknowledge a part.
 - A resumed download re-hashes its already-journalled chunks before skipping them.
 - With the upload-only xcloud adapter, the tree hash is computed from the agent's own part digests, and the server checks only part presence and size.
 
@@ -170,7 +193,7 @@ Everything in this section is implemented in this repository.
 - Watch folders are polled; no privileged watcher is needed.
 - A file is taken only after it has been stable across at least two scans and the quiet period.
 - Symlinks are never followed, and temp and dot files are ignored.
-- What has been uploaded is remembered in the journal, so restarts do not repeat work.
+- The journal tracks completed work. Recovery may resend a part if its acknowledgment is uncertain.
 
 **Expiry**
 
@@ -197,7 +220,7 @@ Everything in this section is implemented in this repository.
 
 ## What has been verified
 
-All numbers below were **measured locally** on Linux amd64 with Go 1.27.3. Nothing was run on macOS or Windows; those targets were only cross-compiled. All transfers used local test services. [`docs/VERIFICATION.md`](docs/VERIFICATION.md) has the details.
+All numbers below were **measured locally** on Linux amd64 with Go 1.27.3. The later resume checks also ran on macOS. The native Windows CI job covers journal exclusion and policy trust. All transfers used local test services. [`docs/VERIFICATION.md`](docs/VERIFICATION.md) has the details.
 
 | Check | Result (measured locally) |
 |---|---|
@@ -216,11 +239,11 @@ The design also went through an independent review. Each finding from that revie
 
 ## Known open items
 
-- **Only Linux has been run.** macOS and Windows binaries cross-compile, but the test suite has not been run natively on either. The following are open on those platforms:
+- **Platform limits.** The race suite runs on Linux and macOS. Windows coverage is limited to cross-builds and focused native CI tests.
   - macOS: peer-credential checks (`LOCAL_PEERCRED`) are not implemented. The unix-socket UID allowlist fails closed there, so a token is still required.
-  - Windows: there is no named-pipe transport or pipe client-SID check, and no journal file lock. Directory sync is skipped, and the ACL ownership check for the administrator policy file is not implemented.
+  - Windows uses an exclusive journal byte-range lock. Directory sync is skipped and replacement of an open file during compaction may fail. The original journal stays locked on failure. There is no named-pipe transport or pipe client-SID check. Unverifiable admin policy ownership is treated as untrusted.
 - **Power loss is untested.** Durability claims cover process death with the kernel alive, plus injected I/O failures.
-- **Path races on the upload and post-action side.** The source is resolved and then opened, and delete or move acts on the pathname after a size and mtime check. A file swapped in at that name in between can be acted on. Downloads use descriptor-relative, no-follow opens instead.
+- **Concurrent source changes.** Use a stable staging directory. Opt-in deletion or move now [checks file identity and rehashes the source](internal/engine/source_recheck_test.go), even when size and mtime match. Budget an extra full read for that action, especially on shared storage. This cannot make a pathname operation atomic with the preceding check. A writer may still race the initial open or the final unlink or rename.
 - **Journal format.** There is no format version field yet.
 - **Backends.**
   - No real S3 (SigV4) adapter exists.

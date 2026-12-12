@@ -4,6 +4,6 @@ package policy
 
 import "os"
 
-// On Windows, ACL ownership checks are not implemented; the file is treated as trusted only when
-// the process is told so by the installer (documented gap).
-func ownerOK(st os.FileInfo) bool { return true }
+// A read-only attribute does not establish file ownership or ACL integrity.
+// Refuse admin policy files until this platform has a native trust check.
+func ownerOK(os.FileInfo) bool { return false }

@@ -34,7 +34,11 @@ func New(base, token string) *Client {
 		WriteBufferSize:       256 << 10,
 		ReadBufferSize:        256 << 10,
 	}
-	return &Client{base: base, token: token, hc: &http.Client{Transport: tr}}
+	return &Client{base: base, token: token, hc: &http.Client{
+		Transport: tr,
+		// Control-plane writes need the original endpoint's own receipt.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 
 func (c *Client) BaseURL() string { return c.base }
@@ -55,7 +59,7 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, hd
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		var e struct{ Code, Message string }
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
@@ -113,6 +117,9 @@ func (c *Client) ListParts(ctx context.Context, id string) ([]backend.Part, erro
 	var out struct{ Parts []backend.Part }
 	if err := c.json(ctx, "GET", "/v1/objects/"+oid(id)+"/parts", nil, &out); err != nil {
 		return nil, err
+	}
+	if out.Parts == nil {
+		return nil, fmt.Errorf("part listing omitted the parts array")
 	}
 	return out.Parts, nil
 }

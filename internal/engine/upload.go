@@ -157,17 +157,20 @@ func (e *Engine) doUpload(ctx context.Context, t *Transfer) error {
 			// Nothing from this answer is recorded: without an object ID it cannot be confirmed or resumed.
 			return retry.Permanent(errors.New("the backend created the upload without an object ID; nothing was recorded from it"))
 		}
+		if obj.Parts != t.PartsTotal || obj.Size != t.Size || obj.ChunkSize != t.ChunkSize {
+			return retry.Permanent(errors.New("backend upload layout differs from the local part plan"))
+		}
 		// The recorded deadline is the planned one, or the backend's if it reports an earlier one; a missing or
 		// later reported expiry never extends it. Source deletion is refused once it has passed.
 		exp := t.ExpiresAt
 		if !obj.ExpiresAt.IsZero() && (exp.IsZero() || obj.ExpiresAt.Before(exp)) {
 			exp = obj.ExpiresAt
 		}
-		if err := e.mutate(t, func() { t.ObjectID, t.PartsTotal, t.ExpiresAt = obj.ID, obj.Parts, exp }); err != nil {
+		if err := e.mutate(t, func() { t.ObjectID, t.ExpiresAt = obj.ID, exp }); err != nil {
 			return retry.Permanent(err)
 		}
 	}
-	// Reconcile with the backend's record: parts that landed but were not journalled before a crash are adopted, not re-sent.
+	// A missing response leaves the part uncertain until we can compare receipts.
 	var remote []backend.Part
 	if err := retry.Do(ctx, e.cfg.Retry, func(int) error {
 		var err error
@@ -176,15 +179,8 @@ func (e *Engine) doUpload(ctx context.Context, t *Transfer) error {
 	}); err != nil {
 		return err
 	}
-	for _, p := range remote {
-		e.mu.Lock()
-		_, have := t.parts[p.N]
-		e.mu.Unlock()
-		if !have && p.N >= 1 && p.N <= t.PartsTotal && p.Size == partLen(t, p.N) && len(p.SHA256) == 64 {
-			if err := e.setProgress(t, p.N, p.SHA256, p.Size); err != nil {
-				return retry.Permanent(err)
-			}
-		}
+	if err := e.reconcileUpload(ctx, f, t, remote); err != nil {
+		return err
 	}
 	if err := e.runParts(ctx, t, func(ctx context.Context, n int) error { return e.uploadPart(ctx, f, t, n) }); err != nil {
 		return err
@@ -213,6 +209,9 @@ func (e *Engine) doUpload(ctx context.Context, t *Transfer) error {
 	}); err != nil {
 		return err
 	}
+	if done == nil || done.ID != t.ObjectID || done.Size != t.Size || done.State != "complete" {
+		return retry.Permanent(errors.New("completion did not confirm the intended object and size"))
+	}
 	if done.Checksum != local {
 		return retry.Permanent(errors.New("backend checksum differs from locally computed checksum"))
 	}
@@ -236,6 +235,74 @@ func (e *Engine) doUpload(ctx context.Context, t *Transfer) error {
 	}
 	f.Close()
 	return e.postAction(ctx, t, path)
+}
+
+// reconcileUpload runs before workers start. On the common restart path we
+// compare durable receipts without rereading the file. Only a remote-only
+// receipt needs a new read of its byte range. An ETag alone cannot prove it.
+func (e *Engine) reconcileUpload(ctx context.Context, f *os.File, t *Transfer, remote []backend.Part) error {
+	if remote == nil {
+		return nil
+	}
+	listed := make(map[int]backend.Part, len(remote))
+	for _, p := range remote {
+		if _, dup := listed[p.N]; dup || p.N < 1 || p.N > t.PartsTotal || p.Size != partLen(t, p.N) {
+			return retry.Permanent(fmt.Errorf("invalid part listing for part %d", p.N))
+		}
+		if digest, err := hex.DecodeString(p.SHA256); err != nil || len(digest) != sha256.Size {
+			return retry.Permanent(fmt.Errorf("invalid SHA-256 for part %d", p.N))
+		}
+		p.SHA256 = strings.ToLower(p.SHA256)
+		listed[p.N] = p
+	}
+	for n := 1; n <= t.PartsTotal; n++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		p, exists := listed[n]
+		e.mu.Lock()
+		digest, known := t.parts[n]
+		e.mu.Unlock()
+		if known {
+			if exists && p.SHA256 == digest {
+				continue
+			}
+			// Persist the hole before scheduling its replacement. A restart or a
+			// compaction between these steps must not restore stale progress.
+			if err := e.appendRec(rec{T: "unpart", ID: t.ID, N: n}, func() {
+				delete(t.parts, n)
+				t.PartsDone = len(t.parts)
+				t.BytesDone -= partLen(t, n)
+			}); err != nil {
+				return retry.Permanent(err)
+			}
+			continue
+		}
+		if !exists {
+			continue
+		}
+		expected, err := sourceDigest(f, int64(n-1)*t.ChunkSize, p.Size)
+		if err != nil {
+			return retry.Permanent(err)
+		}
+		if expected == p.SHA256 {
+			if err := e.setProgress(t, n, expected, p.Size); err != nil {
+				return retry.Permanent(err)
+			}
+		}
+	}
+	return nil
+}
+
+func sourceDigest(f *os.File, off, size int64) (string, error) {
+	h := sha256.New()
+	buf := small.Get().([]byte)
+	n, err := io.CopyBuffer(h, io.NewSectionReader(f, off, size), buf)
+	small.Put(buf)
+	if err != nil || n != size {
+		return "", fmt.Errorf("source file changed or unreadable (read %d of %d)", n, size)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // recordFinalized durably records "finalized and verified, post-action pending". On failure the in-memory
@@ -278,22 +345,34 @@ func (e *Engine) postAction(ctx context.Context, t *Transfer, path string) error
 		e.auditEv("source."+action, t.Owner, t.ID, "error", err.Error())
 		return retry.Permanent(fmt.Errorf("upload verified, but the source %s failed (resume to retry it): %w", action, err))
 	}
+	// Upload records the resolved path. A later symlink may make the guard
+	// resolve it to a different file, but that file is not the cleanup target.
+	if path != t.Path {
+		return fail(action, errors.New("the recorded source resolves to a different path; the source is kept"))
+	}
 	sd, err := e.openSourceDir(t, path)
 	if err != nil {
 		return fail(action, err)
 	}
 	defer sd.close()
 	base := filepath.Base(path)
-	// unchanged reports whether path is still the uploaded file; gone or changed means "nothing to do".
-	unchanged := func() (bool, error) {
-		st, err := sd.root.Stat(base)
+	// A missing source or one with different metadata is left alone as before.
+	candidate := func() (os.FileInfo, error) {
+		st, err := sd.root.Lstat(base)
 		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+			return nil, nil
 		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		return st.Size() == t.Size && st.ModTime().UnixNano() == t.SrcMtimeNs, nil
+		if !st.Mode().IsRegular() || st.Size() != t.Size || st.ModTime().UnixNano() != t.SrcMtimeNs {
+			return nil, nil
+		}
+		return st, nil
+	}
+	unchanged := func() (bool, error) {
+		st, err := candidate()
+		return st != nil, err
 	}
 	if err := e.adoptLegacyDir(t, sd, unchanged); err != nil {
 		return fail(action, err)
@@ -311,15 +390,24 @@ func (e *Engine) postAction(ctx context.Context, t *Transfer, path string) error
 		}
 	}
 	if t.DeleteSource {
-		ok, err := unchanged()
+		st, err := candidate()
 		switch {
 		case err != nil:
 			return fail("delete", err)
-		case ok && !e.cfg.AllowSourceDelete:
+		case st != nil && !e.cfg.AllowSourceDelete:
 			e.auditEv("source.delete", t.Owner, t.ID, "skipped", "source deletion is disabled by policy")
 		default:
-			if ok {
-				if err := e.confirmRemote(ctx, t); err != nil {
+			if st != nil {
+				f, err := sd.openCandidate(base, st)
+				if err != nil {
+					return fail("delete", err)
+				}
+				defer f.Close()
+				// Keep the source open across confirmation. Verify its bytes after
+				// the network call so an in-place rewrite there is also detected.
+				if err := e.confirmRemote(ctx, t, func() error {
+					return sd.verifyCandidate(ctx, t, base, f, st)
+				}); err != nil {
 					return fail("delete", err)
 				}
 				if err := sd.root.Remove(base); err != nil {
@@ -329,17 +417,25 @@ func (e *Engine) postAction(ctx context.Context, t *Transfer, path string) error
 			if err := sd.sync(); err != nil {
 				return fail("delete", err)
 			}
-			if ok {
+			if st != nil {
 				e.auditEv("source.delete", t.Owner, t.ID, "ok", path)
 			}
 		}
 	}
 	if t.MoveTo != "" {
-		ok, err := unchanged()
+		st, err := candidate()
 		if err != nil {
 			return fail("move", err)
 		}
-		if ok {
+		if st != nil {
+			f, err := sd.openCandidate(base, st)
+			if err != nil {
+				return fail("move", err)
+			}
+			defer f.Close()
+			if err := sd.verifyCandidate(ctx, t, base, f, st); err != nil {
+				return fail("move", err)
+			}
 			if err := sd.same(); err != nil {
 				return fail("move", err)
 			}
@@ -350,11 +446,74 @@ func (e *Engine) postAction(ctx context.Context, t *Transfer, path string) error
 		if err := syncMoveDirs(path, t.MoveTo, sd.sync); err != nil {
 			return fail("move", err)
 		}
-		if ok {
+		if st != nil {
 			e.auditEv("source.move", t.Owner, t.ID, "ok", path)
 		}
 	}
 	return nil
+}
+
+func (s *sourceDir) openCandidate(name string, expected os.FileInfo) (*os.File, error) {
+	f, err := openPostSource(s.root, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkCandidate(name, f, expected); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func (s *sourceDir) checkCandidate(name string, f *os.File, expected os.FileInfo) error {
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	named, err := s.root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	for _, current := range []os.FileInfo{opened, named} {
+		if !current.Mode().IsRegular() || !os.SameFile(current, expected) ||
+			current.Size() != expected.Size() || !current.ModTime().Equal(expected.ModTime()) {
+			return errors.New("the source changed during post-action; the source is kept")
+		}
+	}
+	return nil
+}
+
+func (s *sourceDir) verifyCandidate(ctx context.Context, t *Transfer, name string, f *os.File, expected os.FileInfo) error {
+	if err := s.checkCandidate(name, f, expected); err != nil {
+		return err
+	}
+	sum := sha256.New()
+	part := sha256.New()
+	buf := small.Get().([]byte)
+	defer small.Put(buf)
+	var digest [sha256.Size]byte
+	var offset int64
+	for n := 1; n <= t.PartsTotal; n++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		part.Reset()
+		size := partLen(t, n)
+		read, err := io.CopyBuffer(part, io.NewSectionReader(f, offset, size), buf)
+		if err != nil || read != size {
+			return fmt.Errorf("could not verify post-action source part %d (read %d of %d bytes); the source is kept", n, read, size)
+		}
+		sum.Write(part.Sum(digest[:0]))
+		offset += read
+	}
+	if offset != t.Size || hex.EncodeToString(sum.Sum(digest[:0])) != t.Checksum {
+		return errors.New("the source contents differ from the verified upload; the source is kept")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The check and the following name-based operation cannot be made atomic.
+	return s.checkCandidate(name, f, expected)
 }
 
 // sourceDir is the source's directory, held open for one post-action attempt.
@@ -513,7 +672,7 @@ func splitDirGen(id string) (base string, gen bool) {
 // where it reports one, and with an expiry. The deadlines are checked again once the backend has answered,
 // since the call can outlast any of them. Anything else, including failing to ask or a missing value, refuses
 // the deletion and keeps the source.
-func (e *Engine) confirmRemote(ctx context.Context, t *Transfer) error {
+func (e *Engine) confirmRemote(ctx context.Context, t *Transfer, verifySource func() error) error {
 	e.mu.Lock()
 	id, size, sum, recorded, planned, known := t.ObjectID, t.Size, t.Checksum, t.ExpiresAt, t.PlannedExpiresAt, t.PlanKnown
 	e.mu.Unlock()
@@ -541,7 +700,6 @@ func (e *Engine) confirmRemote(ctx context.Context, t *Transfer) error {
 	if err != nil {
 		return fmt.Errorf("could not confirm the uploaded object is available; the source is kept: %w", err)
 	}
-	now := time.Now()
 	switch {
 	case o == nil || o.ID != id:
 		return errors.New("the backend confirmed a different object than the one uploaded; the source is kept")
@@ -553,14 +711,23 @@ func (e *Engine) confirmRemote(ctx context.Context, t *Transfer) error {
 		return errors.New("the uploaded object's checksum differs from the verified upload; the source is kept")
 	case o.ExpiresAt.IsZero():
 		return errors.New("the backend reported no expiry for the uploaded object; the source is kept")
-	case !now.Before(o.ExpiresAt):
-		return expired(o.ExpiresAt)
-	case !now.Before(recorded):
-		return expired(recorded)
-	case !now.Before(planned):
-		return expired(planned)
 	}
-	return nil
+	checkExpiry := func() error {
+		now := time.Now()
+		for _, deadline := range []time.Time{o.ExpiresAt, recorded, planned} {
+			if !now.Before(deadline) {
+				return expired(deadline)
+			}
+		}
+		return nil
+	}
+	if err := checkExpiry(); err != nil {
+		return err
+	}
+	if err := verifySource(); err != nil {
+		return err
+	}
+	return checkExpiry()
 }
 
 // syncMoveDirs makes a post-action move durable: the destination directory, each ancestor of it up to the
@@ -683,14 +850,11 @@ func (e *Engine) uploadPart(ctx context.Context, f *os.File, t *Transfer, n int)
 			sha = hex.EncodeToString(h[:])
 			body = bytes.NewReader(buf[:size])
 		} else {
-			h := sha256.New()
-			buf := small.Get().([]byte)
-			n1, err := io.CopyBuffer(h, io.NewSectionReader(f, off, size), buf)
-			small.Put(buf)
-			if err != nil || n1 != size {
-				return retry.Permanent(fmt.Errorf("source file changed or unreadable (read %d of %d)", n1, size))
+			var err error
+			sha, err = sourceDigest(f, off, size)
+			if err != nil {
+				return retry.Permanent(err)
 			}
-			sha = hex.EncodeToString(h.Sum(nil))
 			body = io.NewSectionReader(f, off, size)
 		}
 		body = stallReader{e.upLim.Reader(actx, body), last}

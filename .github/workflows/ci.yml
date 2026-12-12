@@ -30,3 +30,27 @@ jobs:
           fi
       - name: Test (race)
         run: go test -race -count=1 ./...
+
+  cross-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build all commands without cgo and verify release checksums
+        run: scripts/build-all.sh --check
+
+  windows-guards:
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check Windows journal exclusion and policy trust
+        run: go test -count=1 -v -run '^TestWindows' ./internal/journal ./internal/policy

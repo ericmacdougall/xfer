@@ -37,7 +37,12 @@ type env struct {
 
 func newEnv(t *testing.T, wrap func(backend.Backend) backend.Backend, tweak func(*Config)) *env {
 	t.Helper()
-	root := t.TempDir()
+	// The guard resolves symlinks. Use its path spelling for recorded syncs,
+	// including on macOS where /var points to /private/var.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	m, err := mockcloud.New(mockcloud.Options{DataDir: t.TempDir(), Token: "SECRET-TOKEN-VALUE"})
 	if err != nil {
 		t.Fatal(err)

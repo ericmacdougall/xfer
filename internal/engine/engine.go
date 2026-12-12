@@ -26,7 +26,7 @@ import (
 )
 
 type rec struct {
-	T    string      `json:"t"` // tr | part | reset | rm | seen | auto | autorm
+	T    string      `json:"t"` // tr | part | unpart | reset | rm | seen | auto | autorm
 	Tr   *Transfer   `json:"tr,omitempty"`
 	ID   string      `json:"id,omitempty"`
 	N    int         `json:"n,omitempty"`
@@ -204,6 +204,10 @@ func (e *Engine) replay(recs [][]byte) error {
 		case "part":
 			if t := e.tr[r.ID]; t != nil {
 				t.parts[r.N] = r.SHA
+			}
+		case "unpart":
+			if t := e.tr[r.ID]; t != nil {
+				delete(t.parts, r.N)
 			}
 		case "reset":
 			if t := e.tr[r.ID]; t != nil {

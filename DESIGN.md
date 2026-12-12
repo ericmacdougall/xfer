@@ -42,13 +42,13 @@ Packages: `journal` (durable log), `limiter` (token bucket), `retry` (backoff), 
 
 States: `queued -> running -> completed | failed | cancelled`, plus `paused`. A transfer record holds the source path, size, chunk size, source mtime, remote object id, and the set of durable parts.
 
-Upload: validate path with the guard, snapshot size and mtime, create the remote upload with idempotency key = transfer id (a crash between create and journal write cannot orphan an object), reconcile with the backend's list of parts (parts that landed but were not journaled are adopted, not re-sent), upload missing parts in parallel, compute the tree hash locally (SHA-256 over the concatenated part digests) and require the backend's checksum after `complete` to match. Source deletion happens only after that verification, only if policy allows, only if the file is unchanged, and only while the backend still reports the object complete and unexpired; the source directory is synced before completion is recorded.
+Upload: validate path with the guard, snapshot size and mtime, create the remote upload with idempotency key = transfer id (a crash between create and journal write cannot orphan an object), compare durable receipts to a complete list when available, hash the local byte range before adopting any remote-only receipt, upload missing parts in parallel, compute the tree hash locally (SHA-256 over the concatenated part digests) and require a matching completion response. The xcloud adapter derives this digest locally and cannot prove the stored digest independently. Source deletion happens only after that verification, only if policy allows, only if the file is unchanged, and only while the backend still reports the object complete and unexpired; the source directory is synced before completion is recorded.
 
 Download: fetch the manifest (per-chunk SHA-256 plus tree hash), pre-allocate a staging file named after the transfer id (`.<transfer-id>.xfer-part`, so two transfers to the same destination never share staging bytes), fetch missing ranges, verify each chunk's SHA-256 before it counts, `fsync` the data file and only then journal the part, finally verify, `fsync`, durably record the staging file's identity, and publish it (link(2) without overwrite, rename with overwrite). A corrupt or partial download is never visible at the destination name.
 
 ### 3.2 Crash safety
 
-The journal is an append-only file of records `[len u32][crc32c u32][payload]`. `Append` writes then `fsync`s before returning. On open, replay stops at the first bad record and the file is truncated there, so a torn tail from a power cut or `kill -9` is discarded cleanly and later appends stay readable. A file lock prevents two daemons sharing one state directory. Compaction writes a snapshot to a temp file, `fsync`s, renames, and `fsync`s the directory.
+The journal is an append-only file of records `[len u32][crc32c u32][payload]`. `Append` writes then `fsync`s before returning. On open, the journal repairs a torn tail and refuses an ambiguous interior failure. See [failure semantics](docs/FAILURE-SEMANTICS.md) for the exact conditions. Power loss is untested. A file lock prevents two daemons sharing one state directory. Compaction writes a snapshot to a temp file, `fsync`s, renames, and `fsync`s the directory.
 
 Ordering rules that make resume correct: a part is journaled only after its data is durable (download: after `fsync` of the data file; upload: after the backend acknowledged the part), "tr" records are written under the engine lock so a stale snapshot never follows a newer one, and replay is idempotent.
 
@@ -157,11 +157,11 @@ These are generic failure modes for unattended transfer agents, used as a design
 | A single panic takes the whole process down | per-worker and per-transfer recover | `TestPanicInWorkerFailsTransferNotProcess` |
 | Secrets in argv or plaintext state | no key flag, systemd credential or 0600 file or env, no secrets in state | secure-defaults e2e, config tests |
 | Unbounded worker count (unbounded memory) | hard ceiling, memory budget, GOMEMLIMIT | `TestAbsurdWorkerCountRejected`, heavy tests |
-| Only completed chunks survive a crash | same granularity, but parts that landed server-side are adopted via reconcile and chunk size is configurable; streaming mode keeps memory flat for large chunks | kill -9 e2e |
+| Only completed chunks survive a crash | same granularity, but remote-only parts can be adopted after a local digest check and chunk size is configurable; streaming mode keeps memory flat for large chunks | kill -9 e2e |
 | Integrity checks that can be bypassed by default | not applicable; per-chunk and tree hashes are always verified | engine tests |
 | Documentation drifting from behavior | one binary behavior, strict config, `xferd check` | config tests |
 | Outdated dependencies | zero third-party dependencies | `go.mod` |
 
 ## 10. Known limits
 
-See the known open items in `README.md`. The most important: only Linux was run; only local mock backends and a companion test control plane (xcloud) were used; no live S3 integration; OIDC is a design; Windows and macOS are build-only; polling watchers have latency up to the poll interval; the journal has no format version; peer-credential checks are Linux only.
+See the known open items in `README.md`. The most important: the race suite runs on Linux and macOS, with focused Windows checks in CI, only local mock backends and a companion test control plane (xcloud) were used; no live S3 integration; OIDC is a design; polling watchers have latency up to the poll interval; the journal has no format version; peer-credential checks are Linux only.

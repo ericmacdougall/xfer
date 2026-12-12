@@ -1,6 +1,18 @@
 # Verification
 
-This page lists the results in `README.md` and how each was produced. Every number here was **measured locally** on Linux amd64 with Go 1.27.3. Nothing was run natively on macOS or Windows. All transfers used local test services.
+This page lists the results in `README.md` and how each was produced. Every number here was **measured locally** on Linux amd64 with Go 1.27.3. The historical benchmarks below cover Linux. The newer restart tests also ran natively on macOS. The Windows CI job checks writer exclusion and policy ownership. All transfers used local test services.
+
+### Reproduce the current restart and build checks
+
+```sh
+scripts/build-all.sh --check
+go test -race -count=1 ./...
+go test -v -count=1 ./internal/engine -run 'TestResumeReconcilesConcurrentLostPartReplies|TestReplayMissingReceipt|TestUploadBindsReceiptsToPlan'
+```
+
+The restart test logs PUT counts and reads the completed object back. The replay test checks that stale progress stays invalid after compaction and that a failed journal append leaves the previous state intact. These are local tests with controlled storage. They cannot predict field throughput.
+
+### Earlier measurements
 
 There are three groups of results, measured at different times:
 

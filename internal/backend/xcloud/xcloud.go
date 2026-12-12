@@ -126,7 +126,8 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any, ide
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode >= 400 {
+	// Redirects are deliberately not followed. They cannot acknowledge a control-plane mutation.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return toErr(resp)
 	}
 	defer resp.Body.Close()

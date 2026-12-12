@@ -1,9 +1,11 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package journal
 
-import "os"
+import (
+	"errors"
+	"os"
+)
 
-// On non-unix targets we rely on the OS sharing mode of the open file; a second
-// writer is documented as unsupported.
-func lockFile(f *os.File) (func(), error) { return func() {}, nil }
+// Opening a journal without excluding other writers can silently lose records.
+func lockFile(*os.File) (func(), error) { return nil, errors.ErrUnsupported }

@@ -50,7 +50,9 @@ type Manifest struct {
 type Backend interface {
 	CreateUpload(ctx context.Context, r CreateReq) (*Object, error)
 	PutPart(ctx context.Context, id string, n int, sha256hex string, size int64, body io.Reader) error
-	// ListParts is the backend's own record of parts it has accepted; the engine uses it to reconcile after a crash.
+	// ListParts returns a complete snapshot of accepted parts and their SHA-256s.
+	// An empty slice means no parts exist. A nil slice with no error means the
+	// backend has no comparable receipts. A failed lookup must return an error.
 	ListParts(ctx context.Context, id string) ([]Part, error)
 	Complete(ctx context.Context, id string, parts []Part) (*Object, error)
 	Stat(ctx context.Context, id string) (*Object, error)
