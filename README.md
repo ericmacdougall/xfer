@@ -241,7 +241,7 @@ The design also went through an independent review. Each finding from that revie
 
 - **Platform limits.** The race suite runs on Linux and macOS. Windows coverage is limited to cross-builds and focused native CI tests.
   - macOS: peer-credential checks (`LOCAL_PEERCRED`) are not implemented. The unix-socket UID allowlist fails closed there, so a token is still required.
-  - Windows uses an exclusive journal byte-range lock. Directory sync is skipped and replacement of an open file during compaction may fail. The original journal stays locked on failure. There is no named-pipe transport or pipe client-SID check. Unverifiable admin policy ownership is treated as untrusted.
+  - Windows uses an exclusive journal byte-range lock. Compaction uses directory-relative replacement on NTFS. Filesystems that refuse replacement keep the old journal locked and usable. Directory sync is skipped. There is no named-pipe transport or pipe client-SID check. Unverifiable admin policy ownership is treated as untrusted.
 - **Power loss is untested.** Durability claims cover process death with the kernel alive, plus injected I/O failures.
 - **Concurrent source changes.** Use a stable staging directory. Opt-in deletion or move now [checks file identity and rehashes the source](internal/engine/source_recheck_test.go), even when size and mtime match. Budget an extra full read for that action, especially on shared storage. This cannot make a pathname operation atomic with the preceding check. A writer may still race the initial open or the final unlink or rename.
 - **Journal format.** There is no format version field yet.

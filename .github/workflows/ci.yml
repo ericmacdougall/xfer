@@ -53,4 +53,4 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Check Windows journal exclusion and policy trust
-        run: go test -count=1 -v -run '^TestWindows' ./internal/journal ./internal/policy
+        run: go test -count=1 -v -run '^Test(Windows|DelayedOpener)' ./internal/journal ./internal/policy

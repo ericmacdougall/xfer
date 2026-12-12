@@ -1,6 +1,8 @@
 package journal
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -43,17 +45,46 @@ func TestWindowsJournalCompactionKeepsWriterExclusion(t *testing.T) {
 	if err := j.Append([]byte("original")); err != nil {
 		t.Fatal(err)
 	}
-	first := "replacement"
-	if err := j.Compact([][]byte{[]byte(first)}); err != nil {
-		// Windows may refuse renaming either open file. In that case
-		// the old journal must remain locked and usable.
-		first = "original"
-		t.Logf("compaction refused: %v", err)
+	for _, first := range []string{"snapshot", "replacement"} {
+		if err := j.Compact([][]byte{[]byte(first)}); err != nil {
+			t.Fatalf("compaction refused: %v", err)
+		}
+		if other, _, err := Open(path); err == nil {
+			other.Close()
+			t.Fatal("second writer accepted after compaction")
+		}
 	}
+	assertWindowsAppendAndReopen(t, j, path, "replacement")
+}
+
+func TestWindowsJournalCompactionFailureKeepsOriginal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	j, _, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	if err := j.Append([]byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	injected := errors.New("failed to flush replacement")
+	t.Run("flush", func(t *testing.T) {
+		original := fsync
+		defer func() { fsync = original }()
+		fsync = func(*os.File) error { return injected }
+		if err := j.Compact([][]byte{[]byte("unpublished")}); !errors.Is(err, injected) {
+			t.Fatalf("expected failed snapshot, got %v", err)
+		}
+	})
 	if other, _, err := Open(path); err == nil {
 		other.Close()
-		t.Fatal("second writer accepted after compaction attempt")
+		t.Fatal("second writer accepted after failed compaction")
 	}
+	assertWindowsAppendAndReopen(t, j, path, "original")
+}
+
+func assertWindowsAppendAndReopen(t *testing.T, j *Journal, path, first string) {
+	t.Helper()
 	if err := j.Append([]byte("next")); err != nil {
 		t.Fatal(err)
 	}

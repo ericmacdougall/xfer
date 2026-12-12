@@ -116,9 +116,16 @@ func Open(path string) (*Journal, [][]byte, error) {
 // descriptor would then be locked but unlinked, and appends to it would be lost. So after locking, the
 // descriptor must still be the file at path; otherwise it is released and the open is retried.
 func openLocked(path string) (*os.File, func(), error) {
+	// Open relative to the directory so Windows handles permit replacement
+	// while the old and new journals are both locked.
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer dir.Close()
 	const attempts = 8
 	for i := 0; i < attempts; i++ {
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+		f, err := dir.OpenFile(filepath.Base(path), os.O_RDWR|os.O_CREATE, 0o600)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -313,8 +320,16 @@ func (j *Journal) Compact(snapshot [][]byte) error {
 			return fmt.Errorf("journal compact refused: snapshot entry %d is %d bytes, more than the writer's maximum %d; the journal is unchanged", i, len(r), MaxRecord)
 		}
 	}
-	tmp := j.path + ".compact"
-	tf, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	// Keep both filenames in the same open directory. On Windows, Root.Rename
+	// uses replacement semantics that support an open destination on NTFS.
+	dir, err := os.OpenRoot(filepath.Dir(j.path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	base := filepath.Base(j.path)
+	tmp := base + ".compact"
+	tf, err := dir.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -326,7 +341,7 @@ func (j *Journal) Compact(snapshot [][]byte) error {
 	abandon := func(err error) error {
 		unlock()
 		tf.Close()
-		os.Remove(tmp)
+		dir.Remove(tmp)
 		return err
 	}
 	var total int64
@@ -340,7 +355,7 @@ func (j *Journal) Compact(snapshot [][]byte) error {
 	if err := fsync(tf); err != nil {
 		return abandon(err)
 	}
-	if err := os.Rename(tmp, j.path); err != nil {
+	if err := dir.Rename(tmp, base); err != nil {
 		return abandon(err) // the old file is still the journal, still locked by this instance
 	}
 	// Published: from here nothing may fail before the switch. tf's offset is already at total.
