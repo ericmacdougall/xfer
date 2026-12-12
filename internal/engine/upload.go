@@ -35,7 +35,12 @@ func (b *bufStore) get(n int64) []byte {
 	b.mu.Lock()
 	if l := b.free[n]; len(l) > 0 {
 		x := l[len(l)-1]
-		b.free[n] = l[:len(l)-1]
+		l[len(l)-1] = nil // do not pin a checked-out buffer through the spare capacity
+		if len(l) == 1 {
+			delete(b.free, n)
+		} else {
+			b.free[n] = l[:len(l)-1]
+		}
 		b.retained -= n
 		b.mu.Unlock()
 		return x
@@ -54,8 +59,6 @@ func (b *bufStore) put(x []byte, budget int64) {
 	b.free[n] = append(b.free[n], x)
 	b.retained += n
 }
-
-func getBuf(n int64) []byte { return bufs.get(n) }
 
 var small = sync.Pool{New: func() any { return make([]byte, ioBuf) }}
 
@@ -841,14 +844,21 @@ func (e *Engine) uploadPart(ctx context.Context, f *os.File, t *Transfer, n int)
 				return err
 			}
 			defer e.mem.release(size)
-			buf := getBuf(t.ChunkSize)
-			defer bufs.put(buf, e.cfg.MemoryBudget)
-			if _, err := f.ReadAt(buf[:size], off); err != nil && !(err == io.EOF && size == 0) {
+			// Allocate exactly the bytes reserved. Only reuse full chunks:
+			// partial tails can have arbitrarily many distinct lengths.
+			var buf []byte
+			if size == t.ChunkSize {
+				buf = bufs.get(size)
+				defer bufs.put(buf, e.cfg.MemoryBudget)
+			} else {
+				buf = make([]byte, size)
+			}
+			if _, err := f.ReadAt(buf, off); err != nil && !(err == io.EOF && size == 0) {
 				return retry.Permanent(fmt.Errorf("source file changed or unreadable: %w", err))
 			}
-			h := sha256.Sum256(buf[:size])
+			h := sha256.Sum256(buf)
 			sha = hex.EncodeToString(h[:])
-			body = bytes.NewReader(buf[:size])
+			body = bytes.NewReader(buf)
 		} else {
 			var err error
 			sha, err = sourceDigest(f, off, size)

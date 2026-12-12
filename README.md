@@ -107,7 +107,7 @@ chmod 640 /tmp/xdemo/xferd.json
 bin/xferd init --config /tmp/xdemo/xferd.json --token-out /tmp/xdemo/admin.token
 bin/xferd run  --config /tmp/xdemo/xferd.json &
 export XFER_SERVER=unix:///tmp/xdemo/run/xferd.sock XFER_TOKEN_FILE=/tmp/xdemo/admin.token
-head -c 50M /dev/urandom > /tmp/xdemo/files/a.bin
+head -c 52428800 /dev/urandom > /tmp/xdemo/files/a.bin
 bin/xfer upload /tmp/xdemo/files/a.bin --dry-run     # plan only, no side effects
 bin/xfer upload /tmp/xdemo/files/a.bin --wait
 bin/xfer ls
@@ -138,7 +138,7 @@ Everything in this section is implemented in this repository.
 
 - Files move in fixed-size parts. Upload parts run in parallel under a global worker semaphore and a memory budget.
 - An upload uses its transfer ID as the creation idempotency key. On restart the engine [checks the receipts](internal/engine/upload.go) before scheduling work. The [journal](internal/journal/journal.go) records each acknowledged part. Missing or mismatched parts return to the queue when the backend supplies a complete digest list.
-- Chunks up to 16 MiB are read once into pooled buffers. Larger chunks are streamed in two passes (hash, then send) with 256 KiB buffers, so memory does not grow with chunk size.
+- By default, uploads buffer parts when the planned chunk size is at most 16 MiB and fits the memory budget. The budget counts in-flight payload bytes. Full chunks reuse pooled buffers. A short final part allocates only its own length and stays out of the pool. The pool limits retained buffers separately, so the budget is not a bound on process memory. Larger chunks stream in two passes (hash, then send) with 256 KiB buffers.
 
 **What if storage accepted two parts just as the connection dropped?**
 
